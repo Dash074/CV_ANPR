@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anpr-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: anpr-api
+  template:
+    metadata:
+      labels:
+        app: anpr-api
+    spec:
+      containers:
+      - name: anpr-api
+        image: your-registry/anpr-api:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8000
+        env:
+        - name: ANPR_DEVICE
+          value: "cpu"
+        - name: ANPR_MODEL_PATH
+          value: "artifacts/checkpoints/best_model.pt"

@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.env
+.pytest_cache/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Training outputs
+artifacts/
+checkpoints/
+logs/
+
+# Notebook and editor
+.ipynb_checkpoints/
+.vscode/settings.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Large data folders
+Dataset/

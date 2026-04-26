@@ -1,0 +1,131 @@
+name: anpr-ci-cd
+
+on:
+  push:
+    branches: [main, dev, "feature/**"]
+  pull_request:
+    branches: [main, dev]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/anpr-api
+
+jobs:
+  # ─── 1. Test ────────────────────────────────────────────────────────────
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt scikit-learn
+
+      - name: Run tests
+        env:
+          PYTHONPATH: src
+        run: pytest -q --tb=short
+
+  # ─── 2. Build & push Docker image ────────────────────────────────────────
+  docker-build:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  # ─── 3. Deploy to Cloud Run (main branch only) ───────────────────────────
+  deploy-cloud-run:
+    name: Deploy to GCP Cloud Run
+    runs-on: ubuntu-latest
+    needs: docker-build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Option A: Google Cloud Run (set GCP_SA_KEY secret to enable)
+      - name: Authenticate to Google Cloud
+        if: ${{ secrets.GCP_SA_KEY != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Deploy to Cloud Run
+        if: ${{ secrets.GCP_SA_KEY != '' }}
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: anpr-api
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          region: ${{ secrets.GCP_REGION || 'us-central1' }}
+          flags: >
+            --allow-unauthenticated
+            --memory=2Gi
+            --cpu=2
+            --min-instances=0
+            --max-instances=5
+            --port=8000
+
+      # Option B: Kubernetes (set KUBECONFIG secret to enable)
+      - name: Deploy to Kubernetes
+        if: ${{ secrets.KUBECONFIG != '' }}
+        run: |
+          echo "${{ secrets.KUBECONFIG }}" | base64 -d > /tmp/kubeconfig
+          export KUBECONFIG=/tmp/kubeconfig
+          kubectl set image deployment/anpr-api anpr-api=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          kubectl rollout status deployment/anpr-api --timeout=120s
+
+  # ─── 4. Deploy Dashboard to Streamlit Cloud (optional) ───────────────────
+  deploy-dashboard:
+    name: Notify Streamlit Cloud
+    runs-on: ubuntu-latest
+    needs: docker-build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - name: Trigger Streamlit webhook
+        if: ${{ secrets.STREAMLIT_WEBHOOK != '' }}
+        run: |
+          curl -s -X POST "${{ secrets.STREAMLIT_WEBHOOK }}" \
+            -H "Content-Type: application/json" \
+            -d '{"ref":"main"}' || true
+      - name: Log deployment info
+        run: |
+          echo "Commit: ${{ github.sha }}"
+          echo "Image:  ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
+          echo "To enable cloud deploy, add GCP_SA_KEY (Cloud Run) or KUBECONFIG (K8s) as repository secrets."
